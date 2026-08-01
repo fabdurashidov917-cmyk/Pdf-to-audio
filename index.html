@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>O'zbekcha PDF dan Audioga</title>
+    <title>O'zbekcha PDF dan Audioga (ishonchli)</title>
     <style>
         * {
             margin: 0;
@@ -150,7 +150,7 @@
 <body>
     <div class="container">
         <h1>📄➡️🔊 O'zbekcha matn ovozga</h1>
-        <p class="subtitle">PDF fayl yuklang, matnni tahrirlang va ovoz chiqarish yoki MP3 yuklab oling</p>
+        <p class="subtitle">PDF yuklang, matnni tahrirlang va ovoz chiqaring yoki MP3/WAV yuklab oling</p>
 
         <div class="file-area" id="dropArea">
             <input type="file" id="fileInput" accept=".pdf">
@@ -177,10 +177,8 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script>
         (function() {
-            // pdf.js worker
             pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-            // DOM
             const fileInput = document.getElementById('fileInput');
             const dropArea = document.getElementById('dropArea');
             const fileName = document.getElementById('fileName');
@@ -192,14 +190,14 @@
             const statusDiv = document.getElementById('status');
             const proxyInput = document.getElementById('proxyUrl');
 
-            // State
+            let pdfFile = null;
+            let currentUtterance = null; // for SpeechSynthesis
             let audioQueue = [];
             let currentAudio = null;
-            let isPlaying = false;
+            let isPlayingGoogle = false;
             let stopRequested = false;
-            let pdfFile = null;
 
-            // Event: drag & drop and file select
+            // --- File handling ---
             dropArea.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 dropArea.style.borderColor = '#4299e1';
@@ -213,14 +211,10 @@
                 e.preventDefault();
                 dropArea.style.borderColor = '#cbd5e0';
                 dropArea.style.background = '#fafbfc';
-                if (e.dataTransfer.files.length) {
-                    handleFile(e.dataTransfer.files[0]);
-                }
+                if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
             });
             fileInput.addEventListener('change', (e) => {
-                if (e.target.files.length) {
-                    handleFile(e.target.files[0]);
-                }
+                if (e.target.files.length) handleFile(e.target.files[0]);
             });
             dropArea.addEventListener('click', () => fileInput.click());
 
@@ -234,7 +228,7 @@
                 statusDiv.textContent = 'PDF yuklandi. "PDF ni o\'qish" tugmasini bosing.';
             }
 
-            // Read PDF text
+            // --- Read PDF ---
             readPdfBtn.addEventListener('click', async () => {
                 if (!pdfFile) {
                     statusDiv.textContent = 'Avval PDF faylni yuklang!';
@@ -263,7 +257,6 @@
                 }
             });
 
-            // Check if textarea has text to enable buttons
             textArea.addEventListener('input', updateButtons);
             function updateButtons() {
                 const hasText = textArea.value.trim().length > 0;
@@ -271,21 +264,89 @@
                 downloadBtn.disabled = !hasText;
             }
 
-            // Split text into chunks (max 200 chars per chunk for Google TTS)
+            // --- Voice selection ---
+            let useSpeechSynthesis = false;
+            let uzbekVoice = null;
+
+            function checkVoices() {
+                const voices = speechSynthesis.getVoices();
+                uzbekVoice = voices.find(v => v.lang.startsWith('uz')) || null;
+                useSpeechSynthesis = !!uzbekVoice;
+                // Update status if needed
+            }
+            speechSynthesis.onvoiceschanged = checkVoices;
+            checkVoices(); // initial check
+
+            // --- Speak (SpeechSynthesis or Google TTS) ---
+            speakBtn.addEventListener('click', () => {
+                const text = textArea.value.trim();
+                if (!text) return;
+
+                // stop any ongoing
+                stopAll();
+
+                // Decide method
+                if (useSpeechSynthesis && uzbekVoice) {
+                    speakWithSpeechSynthesis(text);
+                } else {
+                    speakWithGoogleTTS(text);
+                }
+            });
+
+            function speakWithSpeechSynthesis(text) {
+                stopRequested = false;
+                // Cancel any previous
+                speechSynthesis.cancel();
+                const utterance = new SpeechSynthesisUtterance(text);
+                utterance.voice = uzbekVoice;
+                utterance.lang = 'uz-UZ';
+                utterance.rate = 1.0;
+                utterance.onstart = () => {
+                    speakBtn.disabled = true;
+                    stopBtn.disabled = false;
+                    downloadBtn.disabled = true;
+                    statusDiv.textContent = 'Brauzer ovozi eshitilmoqda...';
+                };
+                utterance.onend = () => {
+                    if (!stopRequested) {
+                        statusDiv.textContent = 'Ovoz tugadi.';
+                    }
+                    finishSpeech();
+                };
+                utterance.onerror = (e) => {
+                    console.error('SpeechSynthesis error:', e);
+                    statusDiv.textContent = 'Ovoz chiqarishda xatolik.';
+                    finishSpeech();
+                };
+                currentUtterance = utterance;
+                speechSynthesis.speak(utterance);
+            }
+
+            function speakWithGoogleTTS(text) {
+                const chunks = chunkText(text);
+                const proxyBase = proxyInput.value.trim();
+                const urls = chunks.map(chunk => {
+                    const ttsUrl = getTtsUrl(chunk);
+                    return proxyBase ? proxyBase + encodeURIComponent(ttsUrl) : ttsUrl;
+                });
+                playQueue(urls);
+            }
+
+            function getTtsUrl(chunk) {
+                return `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=uz&q=${encodeURIComponent(chunk)}`;
+            }
+
             function chunkText(text, maxLength = 200) {
-                // Split by sentence enders, keeping delimiter
                 const sentences = text.match(/[^\.!?;]+[\.!?;]+|[^\.!?;]+$/g) || [text];
                 const chunks = [];
                 for (let sentence of sentences) {
                     if (sentence.length <= maxLength) {
                         if (sentence.trim()) chunks.push(sentence.trim());
                     } else {
-                        // break into smaller pieces
                         let start = 0;
                         while (start < sentence.length) {
                             let end = start + maxLength;
                             if (end < sentence.length) {
-                                // try to break at space
                                 const spaceIndex = sentence.lastIndexOf(' ', end);
                                 if (spaceIndex > start) end = spaceIndex;
                             }
@@ -297,90 +358,109 @@
                 return chunks.filter(c => c.length > 0);
             }
 
-            // Generate Google TTS URL for chunk
-            function getTtsUrl(chunk) {
-                return `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=uz&q=${encodeURIComponent(chunk)}`;
-            }
-
-            // Play audio queue
+            // Google TTS audio queue
             function playQueue(urls) {
-                stopAudio(); // reset any previous playback
+                stopGoogleAudio();
                 stopRequested = false;
-                isPlaying = true;
+                isPlayingGoogle = true;
                 audioQueue = [...urls];
                 speakBtn.disabled = true;
                 stopBtn.disabled = false;
                 downloadBtn.disabled = true;
-                statusDiv.textContent = 'Ovoz chiqarilmoqda...';
-                playNext();
+                statusDiv.textContent = 'Google TTS orqali ovoz chiqarilmoqda...';
+                playNextGoogle();
             }
 
-            function playNext() {
+            function playNextGoogle() {
                 if (stopRequested || audioQueue.length === 0) {
-                    isPlaying = false;
+                    isPlayingGoogle = false;
                     speakBtn.disabled = !textArea.value.trim();
                     stopBtn.disabled = true;
                     downloadBtn.disabled = !textArea.value.trim();
-                    statusDiv.textContent = audioQueue.length === 0 && !stopRequested ? 'Ovoz tugadi.' : '';
+                    if (audioQueue.length === 0 && !stopRequested) {
+                        statusDiv.textContent = 'Ovoz tugadi.';
+                    }
                     return;
                 }
                 const url = audioQueue.shift();
                 currentAudio = new Audio(url);
+                currentAudio.preload = 'auto';
+                currentAudio.oncanplaythrough = () => {
+                    currentAudio.play().catch(e => {
+                        console.error('Play xatolik:', e);
+                        statusDiv.textContent = 'Ovoz chiqarishda ruxsat muammosi. Iltimos, brauzer sozlamalarini tekshiring.';
+                        stopGoogleAudio();
+                    });
+                };
                 currentAudio.onended = () => {
-                    playNext();
+                    playNextGoogle();
                 };
                 currentAudio.onerror = (e) => {
                     console.error('Audio yuklashda xatolik:', e);
-                    statusDiv.textContent = 'Audio qismida xatolik, davom ettirilmoqda...';
-                    playNext(); // skip on error
+                    statusDiv.textContent = 'Audio qismida xatolik (ehtimol proxy noto‘g‘ri). Keyingi qismga o‘tmoqda...';
+                    playNextGoogle();
                 };
-                currentAudio.play().catch(e => {
-                    console.error('Play xatolik:', e);
-                    statusDiv.textContent = 'Ovoz chiqarishda xatolik. Brauzer ruxsatini tekshiring.';
-                    stopAudio();
-                });
+                // Timeout to avoid infinite waiting
+                setTimeout(() => {
+                    if (currentAudio && currentAudio.readyState < 3) {
+                        console.warn('Audio yuklash juda sekin, keyingi qismga o‘tamiz');
+                        currentAudio.onerror && currentAudio.onerror(new Error('timeout'));
+                    }
+                }, 8000);
+                currentAudio.load();
             }
 
-            function stopAudio() {
+            function stopGoogleAudio() {
                 stopRequested = true;
                 if (currentAudio) {
                     currentAudio.pause();
                     currentAudio = null;
                 }
                 audioQueue = [];
-                isPlaying = false;
+                isPlayingGoogle = false;
                 speakBtn.disabled = !textArea.value.trim();
                 stopBtn.disabled = true;
                 downloadBtn.disabled = !textArea.value.trim();
             }
 
-            speakBtn.addEventListener('click', () => {
-                const text = textArea.value.trim();
-                if (!text) return;
-                const chunks = chunkText(text);
-                const urls = chunks.map(getTtsUrl);
-                playQueue(urls);
-            });
+            // --- Stop all ---
+            stopBtn.addEventListener('click', stopAll);
 
-            stopBtn.addEventListener('click', stopAudio);
+            function stopAll() {
+                // Stop speechSynthesis
+                if (speechSynthesis.speaking || speechSynthesis.pending) {
+                    speechSynthesis.cancel();
+                }
+                // Stop Google TTS
+                stopGoogleAudio();
+                // Reset buttons
+                finishSpeech();
+            }
 
-            // Download merged WAV
+            function finishSpeech() {
+                speakBtn.disabled = !textArea.value.trim();
+                stopBtn.disabled = true;
+                downloadBtn.disabled = !textArea.value.trim();
+                currentUtterance = null;
+            }
+
+            // --- Download WAV (Google TTS via proxy) ---
             downloadBtn.addEventListener('click', async () => {
                 const text = textArea.value.trim();
                 if (!text) return;
-                const chunks = chunkText(text);
                 const proxyBase = proxyInput.value.trim();
                 if (!proxyBase) {
                     statusDiv.textContent = 'CORS Proxy URL kiriting (masalan, https://corsproxy.io/?)';
                     return;
                 }
+                const chunks = chunkText(text);
                 downloadBtn.disabled = true;
                 speakBtn.disabled = true;
                 stopBtn.disabled = true;
                 statusDiv.textContent = 'Audiolar yuklab olinmoqda va birlashtirilmoqda...';
                 try {
-                    const audioBuffers = [];
                     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    const audioBuffers = [];
                     for (let i = 0; i < chunks.length; i++) {
                         const ttsUrl = getTtsUrl(chunks[i]);
                         const proxyFetchUrl = proxyBase + encodeURIComponent(ttsUrl);
@@ -392,7 +472,6 @@
                         audioBuffers.push(audioBuffer);
                     }
                     if (audioBuffers.length === 0) throw new Error('Audio buferlari bo\'sh');
-                    // Merge buffers offline
                     const sampleRate = audioBuffers[0].sampleRate;
                     const totalLength = audioBuffers.reduce((sum, buf) => sum + buf.length, 0);
                     const offlineCtx = new OfflineAudioContext(1, totalLength, sampleRate);
@@ -415,61 +494,4 @@
                     a.click();
                     document.body.removeChild(a);
                     URL.revokeObjectURL(url);
-                    statusDiv.textContent = 'WAV fayl yuklab olindi!';
-                } catch (err) {
-                    statusDiv.textContent = 'Xatolik: ' + err.message;
-                    console.error(err);
-                } finally {
-                    downloadBtn.disabled = !textArea.value.trim();
-                    speakBtn.disabled = !textArea.value.trim();
-                    stopBtn.disabled = true;
-                }
-            });
-
-            // Utility: AudioBuffer to WAV
-            function audioBufferToWav(buffer) {
-                const numOfChannels = buffer.numberOfChannels;
-                const length = buffer.length * numOfChannels * 2 + 44;
-                const arrayBuffer = new ArrayBuffer(length);
-                const view = new DataView(arrayBuffer);
-                // RIFF header
-                writeString(view, 0, 'RIFF');
-                view.setUint32(4, length - 8, true);
-                writeString(view, 8, 'WAVE');
-                // fmt subchunk
-                writeString(view, 12, 'fmt ');
-                view.setUint32(16, 16, true);
-                view.setUint16(20, 1, true); // PCM
-                view.setUint16(22, numOfChannels, true);
-                view.setUint32(24, buffer.sampleRate, true);
-                view.setUint32(28, buffer.sampleRate * numOfChannels * 2, true);
-                view.setUint16(32, numOfChannels * 2, true);
-                view.setUint16(34, 16, true);
-                // data subchunk
-                writeString(view, 36, 'data');
-                view.setUint32(40, length - 44, true);
-                // write interleaved samples
-                let offset = 44;
-                for (let i = 0; i < buffer.length; i++) {
-                    for (let ch = 0; ch < numOfChannels; ch++) {
-                        const sample = Math.max(-1, Math.min(1, buffer.getChannelData(ch)[i]));
-                        const intSample = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
-                        view.setInt16(offset, intSample, true);
-                        offset += 2;
-                    }
-                }
-                return new Blob([view], { type: 'audio/wav' });
-            }
-
-            function writeString(view, offset, string) {
-                for (let i = 0; i < string.length; i++) {
-                    view.setUint8(offset + i, string.charCodeAt(i));
-                }
-            }
-
-            // Initial state
-            updateButtons();
-        })();
-    </script>
-</body>
-  </html>
+    
